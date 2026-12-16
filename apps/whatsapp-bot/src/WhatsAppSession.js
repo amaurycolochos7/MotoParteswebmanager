@@ -423,6 +423,7 @@ class WhatsAppSession extends EventEmitter {
                 this.pushname = info?.pushname || null;
                 this.platform = info?.platform || 'Web';
                 console.log(`📱 Connected as: ${this.pushname} (${this.phoneNumber}) on ${this.platform}`);
+                this._watchLogout();
                 this.emit('ready');
 
                 // Start heartbeat
@@ -438,10 +439,21 @@ class WhatsAppSession extends EventEmitter {
                 this.lastQr = null;
                 this._stopHeartbeat();
 
+                // WhatsApp desvinculó el dispositivo. La librería borra la carpeta de sesión con
+                // Chrome todavía abierto y pinta otro QR en ese mismo navegador: lo que se vincule
+                // ahí queda sobre un perfil roto. Se descarta todo y "Conectar" arranca de cero.
+                if (reason === 'LOGOUT') {
+                    this.idleReason = 'logged_out';
+                    this.lastError = 'WhatsApp cerró la sesión de este dispositivo. Pulsa "Conectar WhatsApp" para vincularlo de nuevo.';
+                    this.emit('disconnected', reason);
+                    void this._discardClient();
+                    return;
+                }
+
                 // ponytail: wipe session dir on disconnect so next QR starts clean.
                 // Stale tokens cause "intente más tarde" error on the phone.
                 // Upgrade path: selective wipe only on token-related reasons.
-                if (reason !== 'LOGOUT' && reason !== 'NAVIGATION') {
+                if (reason !== 'NAVIGATION') {
                     this._wipeSessionDir();
                 }
 
@@ -922,6 +934,32 @@ class WhatsAppSession extends EventEmitter {
             void this._stopForRelink('ready_timeout', false);
         }, ms);
         this._readyTimer.unref?.();
+    }
+
+    /** Cierra el navegador, deja de escuchar al cliente viejo y borra su perfil. */
+    async _discardClient() {
+        this.client?.removeAllListeners();
+        await this._destroyClientOnly(`client.destroy(${this.mechanicId}) after LOGOUT`);
+        this._wipeSessionDir();
+    }
+
+    /**
+     * Deja en el log por qué WhatsApp Web cerró la sesión (la librería solo dice "LOGOUT").
+     * Solo observa; si algo falla no afecta a la sesión.
+     */
+    _watchLogout() {
+        const page = this.client?.pupPage;
+        if (!page || page.__mpLogoutWatched) return;
+        page.__mpLogoutWatched = true;
+        const note = (text) => console.warn(`🕵️ [logout] ${this.mechanicId} ${String(text).slice(0, 300)}`);
+        page.on('console', (m) => { if (/log(ged)?[ _-]?out/i.test(m.text())) note(`página: ${m.text()}`); });
+        page.on('framenavigated', (f) => { if (!f.parentFrame() && /logout/i.test(f.url())) note(`url: ${f.url()}`); });
+        page.evaluate(() => {
+            const { Cmd } = window.require('WAWebCmd');
+            for (const ev of ['logout', 'logout_from_bridge']) {
+                Cmd.on(ev, (...args) => console.warn(`[mp-logout] ${ev} ${JSON.stringify(args)}`));
+            }
+        }).catch((e) => note(`no se pudo observar: ${e.message}`));
     }
 
     async _destroyClientOnly(label = 'client.destroy') {

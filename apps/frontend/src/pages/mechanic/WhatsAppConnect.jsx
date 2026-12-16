@@ -279,6 +279,8 @@ export default function WhatsAppConnect() {
                                 ? 'El código QR se desactivó porque nadie lo escaneó.'
                                 : idleReason === 'qr_exhausted'
                                     ? 'El código QR expiró sin escanearse.'
+                                    : idleReason === 'logged_out'
+                                    ? 'WhatsApp cerró la sesión de este dispositivo. Vuelve a vincular el teléfono.'
                                     : 'Pulsa el botón para generar un código QR y vincular el teléfono.'}
                         </p>
                         {error && !idleReason && <p className="wa-retry-note">{error}</p>}
