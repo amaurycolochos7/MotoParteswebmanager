@@ -31,7 +31,7 @@ router.post('/send-message', async (req, res) => {
         const result = await session.sendMessage(phone, message, { chatId });
         res.json(result);
     } catch (err) {
-        res.status(500).json({ error: err.message, fallback: true });
+        res.status(err.code === 'WA_SOCKET_DOWN' ? 503 : 500).json({ error: err.message, fallback: true });
     }
 });
 
@@ -61,7 +61,7 @@ router.post('/send-media', async (req, res) => {
         const result = await session.sendMedia(phone, message || '', mediaUrl);
         res.json(result);
     } catch (err) {
-        res.status(500).json({ error: err.message, fallback: true });
+        res.status(err.code === 'WA_SOCKET_DOWN' ? 503 : 500).json({ error: err.message, fallback: true });
     }
 });
 
@@ -91,7 +91,7 @@ router.post('/send-document', async (req, res) => {
         const result = await session.sendDocument(phone, message || '', base64, filename || 'document.pdf', mimetype || 'application/pdf');
         res.json(result);
     } catch (err) {
-        res.status(500).json({ error: err.message, fallback: true });
+        res.status(err.code === 'WA_SOCKET_DOWN' ? 503 : 500).json({ error: err.message, fallback: true });
     }
 });
 
@@ -113,7 +113,7 @@ router.post('/send-voice', async (req, res) => {
         res.json({ ...result, converted: true });
     } catch (err) {
         console.warn('⚠️ send-voice:', err.message);
-        res.status(500).json({ error: err.message, fallback: true });
+        res.status(err.code === 'WA_SOCKET_DOWN' ? 503 : 500).json({ error: err.message, fallback: true });
     }
 });
 
@@ -130,7 +130,7 @@ router.post('/send-file', async (req, res) => {
         res.json(result);
     } catch (err) {
         console.warn('⚠️ send-file:', err.message);
-        res.status(500).json({ error: err.message, fallback: true });
+        res.status(err.code === 'WA_SOCKET_DOWN' ? 503 : 500).json({ error: err.message, fallback: true });
     }
 });
 
@@ -157,7 +157,7 @@ router.post('/send-for-order', async (req, res) => {
         const result = await session.sendMessage(phone, message);
         res.json(result);
     } catch (err) {
-        res.status(500).json({ error: err.message, fallback: true });
+        res.status(err.code === 'WA_SOCKET_DOWN' ? 503 : 500).json({ error: err.message, fallback: true });
     }
 });
 

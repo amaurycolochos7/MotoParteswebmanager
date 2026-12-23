@@ -212,6 +212,7 @@ class SessionManager {
             result.push({
                 mechanicId,
                 isConnected: session.isConnected,
+                socketState: session.isConnected ? (session.socketState || null) : null,
                 initializing: session.initializing,
                 qr: session.lastQr,
                 phoneNumber: session.phoneNumber,

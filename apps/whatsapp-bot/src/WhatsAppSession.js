@@ -428,6 +428,7 @@ class WhatsAppSession extends EventEmitter {
 
                 // Start heartbeat
                 this._startHeartbeat();
+                this._startSocketWatch();
             });
 
             // Disconnected
@@ -534,6 +535,7 @@ class WhatsAppSession extends EventEmitter {
         if (!this.isConnected || !this.client) {
             throw new Error(`Session ${this.mechanicId} not connected`);
         }
+        this._assertSocketUp();
 
         // Format phone: ensure it has country code and @c.us
         // Un id de chat real (…@lid / …@c.us) se usa tal cual: no se vuelve a "adivinar" por teléfono.
@@ -554,7 +556,7 @@ class WhatsAppSession extends EventEmitter {
             //    (error de la librería), seguimos con el ID formateado.
             let chatId = formatted;
             try {
-                const numberId = await this.client.getNumberId(formatted.replace('@c.us', ''));
+                const numberId = await this._getNumberId(formatted.replace('@c.us', ''));
                 if (!numberId) {
                     console.warn(`⚠️ Number ${formatted} is not registered on WhatsApp`);
                     throw new Error(`El número ${phone} no está registrado en WhatsApp`);
@@ -657,7 +659,7 @@ class WhatsAppSession extends EventEmitter {
         const formatted = this._formatPhone(phone);
         let chatId = formatted;
         try {
-            const numberId = await this.client.getNumberId(formatted.replace('@c.us', ''));
+            const numberId = await this._getNumberId(formatted.replace('@c.us', ''));
             if (numberId) chatId = numberId._serialized;
         } catch { /* usar el id formateado */ }
         const data = await this.client.pupPage.evaluate(async (id, n) => {
@@ -707,6 +709,7 @@ class WhatsAppSession extends EventEmitter {
         if (!this.isConnected || !this.client) {
             throw new Error(`Session ${this.mechanicId} not connected`);
         }
+        this._assertSocketUp();
 
         // Soporta tanto URLs http(s) como data URLs base64 (evidencias del taller,
         // que viven en el cliente y no tienen URL pública). fromUrl no resuelve
@@ -729,7 +732,7 @@ class WhatsAppSession extends EventEmitter {
         console.log(`📤 Sending media to ${formatted}...`);
         const mediaKey = createHash('sha1').update(String(mediaUrl)).digest('hex');
         return this._dedupeSend('media', formatted, `${mediaKey}|${message || ''}`, async () => {
-            const numberId = await this.client.getNumberId(formatted.replace('@c.us', ''));
+            const numberId = await this._getNumberId(formatted.replace('@c.us', ''));
             const chatId = numberId ? numberId._serialized : formatted;
             return this._sendAndConfirm(
                 chatId,
@@ -745,6 +748,7 @@ class WhatsAppSession extends EventEmitter {
         if (!this.isConnected || !this.client) {
             throw new Error(`Session ${this.mechanicId} not connected`);
         }
+        this._assertSocketUp();
         if (!/^\d+@(lid|c\.us)$/.test(String(chatId || ''))) throw new Error('chatId inválido');
         const media = new MessageMedia('audio/ogg; codecs=opus', base64Data, 'voice.ogg');
         console.log(`🎤 Sending voice note to ${chatId}...`);
@@ -765,6 +769,7 @@ class WhatsAppSession extends EventEmitter {
         if (!this.isConnected || !this.client) {
             throw new Error(`Session ${this.mechanicId} not connected`);
         }
+        this._assertSocketUp();
         if (!/^\d+@(lid|c\.us)$/.test(String(chatId || ''))) throw new Error('chatId inválido');
         const media = new MessageMedia(mimetype || 'application/octet-stream', base64Data, filename || 'archivo');
         console.log(`📎 Sending file "${filename}" (${mimetype}) to ${chatId}...`);
@@ -822,6 +827,7 @@ class WhatsAppSession extends EventEmitter {
         if (!this.isConnected || !this.client) {
             throw new Error(`Session ${this.mechanicId} not connected`);
         }
+        this._assertSocketUp();
 
         const media = new MessageMedia(
             mimetype || 'application/pdf',
@@ -834,7 +840,7 @@ class WhatsAppSession extends EventEmitter {
         const docKey = createHash('sha1').update(String(base64Data)).digest('hex');
         return this._dedupeSend('document', formatted, `${docKey}|${filename || ''}|${message || ''}`, async () => {
             try {
-                const numberId = await this.client.getNumberId(formatted.replace('@c.us', ''));
+                const numberId = await this._getNumberId(formatted.replace('@c.us', ''));
                 const chatId = numberId ? numberId._serialized : formatted;
                 return await this._sendAndConfirm(
                     chatId,
@@ -1035,6 +1041,87 @@ class WhatsAppSession extends EventEmitter {
         if (this._heartbeatInterval) {
             clearInterval(this._heartbeatInterval);
             this._heartbeatInterval = null;
+        }
+        this._stopSocketWatch();
+    }
+
+    /**
+     * Estado REAL del enlace con los servidores de WhatsApp ('CONNECTED', 'OPENING', 'TIMEOUT'…),
+     * o 'PAGE_UNRESPONSIVE' si la página no contesta. "ready" solo ocurre al arrancar: si después se
+     * cae el socket (p. ej. el 2026-12-18, sin DNS en el servidor) la librería no avisa y la sesión
+     * seguía "conectada" 5 días mientras cada envío se colgaba.
+     */
+    async _socketState() {
+        try {
+            return await withTimeout(
+                this.client.pupPage.evaluate(() => window.require('WAWebSocketModel').Socket.state),
+                10000,
+                'socket state'
+            );
+        } catch {
+            return 'PAGE_UNRESPONSIVE';
+        }
+    }
+
+    /**
+     * Cada WA_SOCKET_CHECK_MS (30 s) mira el socket. Mientras no esté CONNECTED los envíos fallan
+     * al instante (la API los deja en su cola de reintentos) en vez de colgarse minutos; si sigue
+     * así WA_SOCKET_STUCK_MS (4 min) se reinicia el navegador con la misma sesión (sin QR).
+     */
+    _startSocketWatch() {
+        this._stopSocketWatch();
+        const everyMs = parsePositiveInt(process.env.WA_SOCKET_CHECK_MS, 30000);
+        const stuckMs = parsePositiveInt(process.env.WA_SOCKET_STUCK_MS, 240000);
+        this.socketState = 'CONNECTED';
+        this._socketBadSince = null;
+        this._socketWatch = setInterval(async () => {
+            if (!this.client || !this.isConnected || this._socketChecking) return;
+            this._socketChecking = true;
+            try {
+                const state = await this._socketState();
+                if (!this._socketWatch) return; // se detuvo mientras esperábamos
+                const prev = this.socketState;
+                this.socketState = state;
+                if (state === 'CONNECTED') {
+                    if (this._socketBadSince) {
+                        console.log(`🟢 [socket] ${this.mechanicId} reconectado tras ${Math.round((Date.now() - this._socketBadSince) / 1000)} s`);
+                    }
+                    this._socketBadSince = null;
+                    return;
+                }
+                if (!this._socketBadSince) this._socketBadSince = Date.now();
+                const badMs = Date.now() - this._socketBadSince;
+                if (state !== prev) console.warn(`🟠 [socket] ${this.mechanicId} sin enlace con WhatsApp: ${state}`);
+                if (badMs >= stuckMs) {
+                    console.error(`🔴 [socket] ${this.mechanicId} lleva ${Math.round(badMs / 1000)} s en ${state} — reiniciando el navegador (misma sesión)`);
+                    this.lastError = 'Se perdió el enlace con WhatsApp; reconectando automáticamente…';
+                    void this._stopForRelink('socket_stuck', false);
+                }
+            } finally {
+                this._socketChecking = false;
+            }
+        }, everyMs);
+        this._socketWatch.unref?.();
+    }
+
+    _stopSocketWatch() {
+        if (this._socketWatch) {
+            clearInterval(this._socketWatch);
+            this._socketWatch = null;
+        }
+    }
+
+    /** getNumberId con límite: sin él, con el socket caído cada envío esperaba 3.5 min (protocolTimeout). */
+    _getNumberId(number) {
+        return withTimeout(this.client.getNumberId(number), parsePositiveInt(process.env.WA_NUMBER_LOOKUP_TIMEOUT_MS, 20000), 'getNumberId');
+    }
+
+    /** Falla de inmediato (503) si WhatsApp no tiene enlace; ver _startSocketWatch. */
+    _assertSocketUp() {
+        if (this.socketState && this.socketState !== 'CONNECTED') {
+            const err = new Error(`WhatsApp sin enlace con el servidor (${this.socketState}); se reintentará`);
+            err.code = 'WA_SOCKET_DOWN';
+            throw err;
         }
     }
 

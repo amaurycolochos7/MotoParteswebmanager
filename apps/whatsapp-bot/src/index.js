@@ -111,6 +111,8 @@ app.get('/health', (req, res) => {
         status: 'ok',
         service: 'motopartes-whatsapp-bot',
         activeSessions: sessions.filter(s => s.isConnected).length,
+        // Conectadas Y con enlace real a WhatsApp (ver WhatsAppSession._startSocketWatch).
+        linkedSessions: sessions.filter(s => s.isConnected && s.socketState === 'CONNECTED').length,
         totalSessions: sessions.length
     });
 });

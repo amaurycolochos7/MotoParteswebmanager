@@ -26,6 +26,7 @@ router.get('/:mechanicId/status', (req, res) => {
     res.json({
         exists: true,
         isConnected: session.isConnected,
+        socketState: session.isConnected ? (session.socketState || null) : null,
         initializing: session.initializing || sessionManager._initPromises.has(req.params.mechanicId),
         phoneNumber: session.phoneNumber,
         pushname: session.pushname || null,

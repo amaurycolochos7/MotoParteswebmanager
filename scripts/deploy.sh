@@ -24,6 +24,19 @@ flock -n 9 || { echo "Ya hay un deploy en curso"; exit 0; }
 
 cd "$REPO_DIR" || exit 1
 
+# DNS del servidor: el 2026-12-18 systemd-resolved marco al router como "solo TCP" y dejo de
+# resolver todo durante 5 dias (git fetch fallaba y WhatsApp perdio el enlace). Reiniciar lo que
+# "aprendio" del servidor DNS lo arregla y no requiere sudo. Se revisa en cada pasada (cada minuto).
+if ! getent hosts github.com >/dev/null 2>&1; then
+  resolvectl reset-server-features >/dev/null 2>&1; resolvectl flush-caches >/dev/null 2>&1
+  sleep 2
+  if getent hosts github.com >/dev/null 2>&1; then
+    log "DNS: el servidor no resolvia nombres; se reinicio systemd-resolved (reset-server-features) y ya resuelve"
+  else
+    log "ERROR: DNS: el servidor no resuelve nombres ni tras reset-server-features"
+  fi
+fi
+
 git fetch --quiet origin "$BRANCH" || { log "ERROR: git fetch fallo"; exit 1; }
 CURRENT="$(git rev-parse HEAD)"
 TARGET="$(git rev-parse "origin/$BRANCH")"
